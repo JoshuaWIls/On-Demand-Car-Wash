@@ -1,0 +1,6 @@
+@ProjectGreenCarWash_HostAddress = http://localhost:5116
+
+GET {{ProjectGreenCarWash_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

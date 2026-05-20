@@ -1,0 +1,66 @@
+using Microsoft.AspNetCore.Mvc;
+using Stripe;
+
+namespace GreenCarWash.Controllers
+{
+    [ApiController]
+    [Route("api/stripe/webhook")]
+    public class StripeWebhookController : ControllerBase
+    {
+        private readonly INotificationService    _notificationService;
+        private readonly IBookingRepository      _bookingRepository;
+        private readonly IConfiguration          _config;
+        private readonly ILogger<StripeWebhookController> _logger;
+
+        public StripeWebhookController(
+            INotificationService notificationService,
+            IBookingRepository bookingRepository,
+            IConfiguration config,
+            ILogger<StripeWebhookController> logger)
+        {
+            _notificationService = notificationService;
+            _bookingRepository   = bookingRepository;
+            _config              = config;
+            _logger              = logger;
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> Handle()
+        {
+            var json    = await new StreamReader(Request.Body).ReadToEndAsync();
+            var secret  = _config["Stripe:WebhookSecret"]!;
+            var stripeEvent = EventUtility.ConstructEvent(
+                json, Request.Headers["Stripe-Signature"], secret);
+
+            if (stripeEvent.Type == Events.CheckoutSessionCompleted)
+            {
+                var session   = (Stripe.Checkout.Session)stripeEvent.Data.Object;
+                var bookingId = int.Parse(session.ClientReferenceId ?? "0");
+                var txId      = session.PaymentIntentId ?? session.Id;
+
+                var booking = await _bookingRepository.GetByIdAsync(bookingId);
+                if (booking is not null)
+                {
+                    // Mark paid in DB (add this status/field to your model)
+                    booking.Status        = BookingStatus.Paid;
+                    booking.TransactionId = txId;
+                    await _bookingRepository.UpdateAsync(booking);
+
+                    // Send confirmation emails now that payment is confirmed
+                    await _notificationService.NotifyPaymentSuccessfulAsync(
+                        booking.CustomerId,
+                        booking.WasherId ?? 0,
+                        bookingId,
+                        booking.TotalPrice,
+                        0, booking.TotalPrice,
+                        txId, null);
+
+                    _logger.LogInformation(
+                        "[WEBHOOK] Payment confirmed — BookingId={Id} TxId={Tx}", bookingId, txId);
+                }
+            }
+
+            return Ok();
+        }
+    }
+}
